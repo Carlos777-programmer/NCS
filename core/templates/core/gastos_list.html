@@ -8,7 +8,19 @@
             <button class="btn-toggle" id="sidebarToggle" title="Esconder/Exibir Menu"><i class="fa-solid fa-bars"></i></button>
             <h2 style="margin: 0; font-size: 22px;">Controle de Gastos</h2>
         </div>
-        <a href="{% url 'gasto_create' %}" class="btn-primary"><i class="fa-solid fa-plus"></i> Novo Gasto</a>
+        <div style="display: flex; gap: 10px; align-items: center;">
+            <button
+                type="button"
+                class="btn-toggle"
+                id="toggleGastosValues"
+                title="Ocultar valores"
+                aria-label="Ocultar ou mostrar valores de gastos"
+                aria-pressed="false"
+            >
+                <i class="fa-solid fa-eye"></i>
+            </button>
+            <a href="{% url 'gasto_create' %}" class="btn-primary"><i class="fa-solid fa-plus"></i> Novo Gasto</a>
+        </div>
     </header>
 
     <!-- Barra de Filtros Avançada -->
@@ -78,11 +90,11 @@
         <div style="display: flex; gap: 15px; flex-wrap: wrap;">
             <div style="background: var(--bg-dark); border: 1px solid var(--borda); padding: 12px 18px; border-radius: 8px;">
                 <span style="color: var(--text-muted); font-size: 13px; display: block;">Total Filtrado:</span>
-                <span style="color: #f75a68; font-size: 18px; font-weight: bold;">R$ {{ total_filtrado|floatformat:2 }}</span>
+                <span class="valor-ocultavel" style="color: #f75a68; font-size: 18px; font-weight: bold;">R$ {{ total_filtrado|floatformat:2 }}</span>
             </div>
             <div style="background: var(--bg-dark); border: 1px solid var(--borda); padding: 12px 18px; border-radius: 8px;">
                 <span style="color: var(--text-muted); font-size: 13px; display: block;">Total Ano ({{ ano_atual }}):</span>
-                <span style="color: var(--ncs-blue-light); font-size: 18px; font-weight: bold;">R$ {{ total_ano|floatformat:2 }}</span>
+                <span class="valor-ocultavel" style="color: var(--ncs-blue-light); font-size: 18px; font-weight: bold;">R$ {{ total_ano|floatformat:2 }}</span>
             </div>
         </div>
     </div>
@@ -104,7 +116,7 @@
                     <td>{{ gasto.data|date:"d/m/Y" }}</td>
                     <td style="color: var(--text-main); font-weight: 500;">{{ gasto.descricao }}</td>
                     <td>{{ gasto.categoria|default:"-" }}</td>
-                    <td style="color: #f75a68; font-weight: 600;">R$ {{ gasto.valor|floatformat:2 }}</td>
+                    <td class="valor-ocultavel" style="color: #f75a68; font-weight: 600;">R$ {{ gasto.valor|floatformat:2 }}</td>
                     <td style="text-align: right; display: flex; gap: 12px; justify-content: flex-end; align-items: center;">
                         <!-- Botão de Editar -->
                         <a href="{% url 'gasto_update' gasto.id %}" style="color: var(--ncs-blue-light); font-size: 16px; text-decoration: none;" title="Editar">
@@ -128,6 +140,19 @@
             </tbody>
         </table>
     </div>
+
+    <style>
+        .gastos-values-hidden .valor-ocultavel {
+            filter: blur(8px);
+            user-select: none;
+            -webkit-user-select: none;
+            transition: filter 0.2s ease;
+        }
+
+        .valor-ocultavel {
+            transition: filter 0.2s ease;
+        }
+    </style>
 
 <script>
     function alternarCamposFiltro() {
@@ -158,6 +183,42 @@
         }
     }
 
-    document.addEventListener('DOMContentLoaded', alternarCamposFiltro);
+    function configurarPrivacidadeGastos() {
+        const STORAGE_KEY = 'ncs_gastos_hide_values';
+        const btn = document.getElementById('toggleGastosValues');
+        const root = document.querySelector('.main-content') || document.body;
+
+        function aplicarEstado(oculto) {
+            root.classList.toggle('gastos-values-hidden', oculto);
+            if (!btn) return;
+            btn.setAttribute('aria-pressed', String(oculto));
+            btn.title = oculto ? 'Mostrar valores' : 'Ocultar valores';
+            const icon = btn.querySelector('i');
+            if (icon) {
+                icon.className = oculto ? 'fa-solid fa-eye-slash' : 'fa-solid fa-eye';
+            }
+        }
+
+        let salvo = false;
+        try {
+            salvo = localStorage.getItem(STORAGE_KEY) === 'true';
+        } catch (e) {}
+        aplicarEstado(salvo);
+
+        if (btn) {
+            btn.addEventListener('click', () => {
+                const proximo = !root.classList.contains('gastos-values-hidden');
+                try {
+                    localStorage.setItem(STORAGE_KEY, String(proximo));
+                } catch (e) {}
+                aplicarEstado(proximo);
+            });
+        }
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        alternarCamposFiltro();
+        configurarPrivacidadeGastos();
+    });
 </script>
 {% endblock %}

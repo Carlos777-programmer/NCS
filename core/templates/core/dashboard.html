@@ -12,6 +12,17 @@
                 <p style="margin: 5px 0 0 0; color: var(--text-muted);">Bem-vindo de volta, {{ request.user.username }}</p>
             </div>
         </div>
+
+        <button
+            type="button"
+            class="btn-toggle"
+            id="toggleDashboardValues"
+            title="Ocultar valores"
+            aria-label="Ocultar ou mostrar valores do dashboard"
+            aria-pressed="false"
+        >
+            <i class="fa-solid fa-eye"></i>
+        </button>
     </header>
 
     <!-- BARRA DE FILTROS AVANÇADA -->
@@ -84,28 +95,28 @@
             <div class="stat-icon"><i class="fa-solid fa-wallet"></i></div>
             <div>
                 <h3>Faturamento</h3>
-                <p>R$ {{ faturamento_periodo|floatformat:2 }}</p>
+                <p class="valor-ocultavel">R$ {{ faturamento_periodo|floatformat:2 }}</p>
             </div>
         </div>
         <div class="stat-card stat-expenses">
             <div class="stat-icon"><i class="fa-solid fa-receipt"></i></div>
             <div>
                 <h3>Gastos</h3>
-                <p style="color: #f75a68;">R$ {{ gastos_periodo|floatformat:2 }}</p>
+                <p class="valor-ocultavel" style="color: #f75a68;">R$ {{ gastos_periodo|floatformat:2 }}</p>
             </div>
         </div>
         <div class="stat-card stat-payroll">
             <div class="stat-icon"><i class="fa-solid fa-file-invoice-dollar"></i></div>
             <div>
                 <h3>Folha / Retiradas</h3>
-                <p style="color: #38bdf8;">R$ {{ folha_periodo|floatformat:2 }}</p>
+                <p class="valor-ocultavel" style="color: #38bdf8;">R$ {{ folha_periodo|floatformat:2 }}</p>
             </div>
         </div>
         <div class="stat-card stat-profit">
             <div class="stat-icon"><i class="fa-solid fa-chart-line"></i></div>
             <div>
                 <h3>Lucro Líquido</h3>
-                <p style="color: {% if lucro_periodo >= 0 %}#04d361{% else %}#ef4444{% endif %};">
+                <p class="valor-ocultavel" style="color: {% if lucro_periodo >= 0 %}#04d361{% else %}#ef4444{% endif %};">
                     R$ {{ lucro_periodo|floatformat:2 }}
                 </p>
             </div>
@@ -145,7 +156,7 @@
                             {{ os.get_status_display }}
                         </span>
                     </td>
-                    <td>R$ {{ os.valor_total|floatformat:2 }}</td>
+                    <td class="valor-ocultavel">R$ {{ os.valor_total|floatformat:2 }}</td>
                 </tr>
                 {% empty %}
                 <tr>
@@ -224,6 +235,18 @@
             color: var(--text-main);
         }
 
+        /* Oculta valores quando o modo privacidade está ativo */
+        .dashboard-values-hidden .valor-ocultavel {
+            filter: blur(8px);
+            user-select: none;
+            -webkit-user-select: none;
+            transition: filter 0.2s ease;
+        }
+
+        .valor-ocultavel {
+            transition: filter 0.2s ease;
+        }
+
         @media (max-width: 480px) {
             .stats-grid {
                 grid-template-columns: 1fr;
@@ -284,6 +307,42 @@
             }
         }
 
-        document.addEventListener('DOMContentLoaded', alternarCamposFiltro);
+        function configurarPrivacidadeDashboard() {
+            const STORAGE_KEY = 'ncs_dashboard_hide_values';
+            const btn = document.getElementById('toggleDashboardValues');
+            const root = document.querySelector('.main-content') || document.body;
+
+            function aplicarEstado(oculto) {
+                root.classList.toggle('dashboard-values-hidden', oculto);
+                if (!btn) return;
+                btn.setAttribute('aria-pressed', String(oculto));
+                btn.title = oculto ? 'Mostrar valores' : 'Ocultar valores';
+                const icon = btn.querySelector('i');
+                if (icon) {
+                    icon.className = oculto ? 'fa-solid fa-eye-slash' : 'fa-solid fa-eye';
+                }
+            }
+
+            let salvo = false;
+            try {
+                salvo = localStorage.getItem(STORAGE_KEY) === 'true';
+            } catch (e) {}
+            aplicarEstado(salvo);
+
+            if (btn) {
+                btn.addEventListener('click', () => {
+                    const proximo = !root.classList.contains('dashboard-values-hidden');
+                    try {
+                        localStorage.setItem(STORAGE_KEY, String(proximo));
+                    } catch (e) {}
+                    aplicarEstado(proximo);
+                });
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            alternarCamposFiltro();
+            configurarPrivacidadeDashboard();
+        });
     </script>
 {% endblock %}

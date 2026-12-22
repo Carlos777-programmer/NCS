@@ -13,6 +13,17 @@
                 <p style="margin: 5px 0 0 0; color: var(--text-muted); font-size: 14px;">Registo de retiradas, pró-labore e distribuição de lucros.</p>
             </div>
         </div>
+
+        <button
+            type="button"
+            class="btn-toggle"
+            id="toggleFolhaValues"
+            title="Ocultar valores"
+            aria-label="Ocultar ou mostrar valores da folha de pagamento"
+            aria-pressed="false"
+        >
+            <i class="fa-solid fa-eye"></i>
+        </button>
     </header>
 
     <!-- BARRA DE FILTROS AVANÇADA -->
@@ -82,11 +93,11 @@
         <div style="display: flex; gap: 15px; flex-wrap: wrap;">
             <div style="background: var(--bg-dark); border: 1px solid var(--borda); padding: 12px 18px; border-radius: 8px;">
                 <span style="color: var(--text-muted); font-size: 13px; display: block;">Total Filtrado:</span>
-                <span style="color: #38bdf8; font-size: 18px; font-weight: bold;">R$ {{ total_filtrado|floatformat:2 }}</span>
+                <span class="valor-ocultavel" style="color: #38bdf8; font-size: 18px; font-weight: bold;">R$ {{ total_filtrado|floatformat:2 }}</span>
             </div>
             <div style="background: var(--bg-dark); border: 1px solid var(--borda); padding: 12px 18px; border-radius: 8px;">
                 <span style="color: var(--text-muted); font-size: 13px; display: block;">Total Ano ({{ ano_atual }}):</span>
-                <span style="color: var(--ncs-blue-light); font-size: 18px; font-weight: bold;">R$ {{ total_ano|floatformat:2 }}</span>
+                <span class="valor-ocultavel" style="color: var(--ncs-blue-light); font-size: 18px; font-weight: bold;">R$ {{ total_ano|floatformat:2 }}</span>
             </div>
         </div>
     </div>
@@ -145,7 +156,7 @@
                     <td>{{ item.data|date:"d/m/Y" }}</td>
                     <td><strong style="color: var(--text-main);">{{ item.socio }}</strong></td>
                     <td>{{ item.get_tipo_display }}</td>
-                    <td><span style="color: #38bdf8; font-weight: 600;">R$ {{ item.valor|floatformat:2 }}</span></td>
+                    <td class="valor-ocultavel"><span style="color: #38bdf8; font-weight: 600;">R$ {{ item.valor|floatformat:2 }}</span></td>
                     <td>{{ item.observacao|default:"-" }}</td>
                 </tr>
                 {% empty %}
@@ -170,6 +181,17 @@
         .form-control:focus {
             border-color: var(--ncs-blue);
             outline: none;
+        }
+
+        .folha-values-hidden .valor-ocultavel {
+            filter: blur(8px);
+            user-select: none;
+            -webkit-user-select: none;
+            transition: filter 0.2s ease;
+        }
+
+        .valor-ocultavel {
+            transition: filter 0.2s ease;
         }
     </style>
 
@@ -200,6 +222,42 @@
             }
         }
 
-        document.addEventListener('DOMContentLoaded', alternarCamposFiltro);
+        function configurarPrivacidadeFolha() {
+            const STORAGE_KEY = 'ncs_folha_hide_values';
+            const btn = document.getElementById('toggleFolhaValues');
+            const root = document.querySelector('.main-content') || document.body;
+
+            function aplicarEstado(oculto) {
+                root.classList.toggle('folha-values-hidden', oculto);
+                if (!btn) return;
+                btn.setAttribute('aria-pressed', String(oculto));
+                btn.title = oculto ? 'Mostrar valores' : 'Ocultar valores';
+                const icon = btn.querySelector('i');
+                if (icon) {
+                    icon.className = oculto ? 'fa-solid fa-eye-slash' : 'fa-solid fa-eye';
+                }
+            }
+
+            let salvo = false;
+            try {
+                salvo = localStorage.getItem(STORAGE_KEY) === 'true';
+            } catch (e) {}
+            aplicarEstado(salvo);
+
+            if (btn) {
+                btn.addEventListener('click', () => {
+                    const proximo = !root.classList.contains('folha-values-hidden');
+                    try {
+                        localStorage.setItem(STORAGE_KEY, String(proximo));
+                    } catch (e) {}
+                    aplicarEstado(proximo);
+                });
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            alternarCamposFiltro();
+            configurarPrivacidadeFolha();
+        });
     </script>
 {% endblock %}
