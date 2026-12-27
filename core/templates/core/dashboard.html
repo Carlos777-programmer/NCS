@@ -33,12 +33,19 @@
             <div>
                 <label style="display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">Tipo de Filtro</label>
                 <select name="tipo" id="tipoFiltro" class="btn-toggle" style="background: var(--bg-dark); color: white;" onchange="alternarCamposFiltro()">
+                    <option value="dia" {% if tipo_filtro == 'dia' %}selected{% endif %}>Diário</option>
                     <option value="mes" {% if tipo_filtro == 'mes' %}selected{% endif %}>Mensal</option>
                     <option value="trimestre" {% if tipo_filtro == 'trimestre' %}selected{% endif %}>Trimestral</option>
                     <option value="semanal" {% if tipo_filtro == 'semanal' %}selected{% endif %}>Semanal</option>
                     <option value="ano" {% if tipo_filtro == 'ano' %}selected{% endif %}>Anual</option>
                     <option value="tudo" {% if tipo_filtro == 'tudo' %}selected{% endif %}>Todos</option>
                 </select>
+            </div>
+
+            <!-- Seletor de Dia -->
+            <div id="campoDia" class="filtro-campo" style="display:none;">
+                <label style="display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">Data</label>
+                <input type="date" name="dia" value="{{ dia_atual }}" class="btn-toggle" style="background: var(--bg-dark); color: white;">
             </div>
 
             <!-- Seletor de Mês -->
@@ -119,6 +126,39 @@
                 <p class="valor-ocultavel" style="color: {% if lucro_periodo >= 0 %}#04d361{% else %}#ef4444{% endif %};">
                     R$ {{ lucro_periodo|floatformat:2 }}
                 </p>
+            </div>
+        </div>
+    </section>
+
+    <!-- GRÁFICOS DINÂMICOS -->
+    <section class="charts-grid">
+        <div class="chart-card">
+            <div class="chart-header">
+                <h3>Faturamento × Gastos × Folha</h3>
+                <span>{% if tipo_filtro == 'dia' %}Mensal / Ref.{% else %}Barras{% endif %}</span>
+            </div>
+            <div class="chart-canvas-wrap valor-ocultavel">
+                <canvas id="chartBarras"></canvas>
+            </div>
+        </div>
+
+        <div class="chart-card">
+            <div class="chart-header">
+                <h3>Evolução do Lucro Líquido</h3>
+                <span>{% if tipo_filtro == 'dia' %}Mensal / Ref.{% else %}Onda{% endif %}</span>
+            </div>
+            <div class="chart-canvas-wrap valor-ocultavel">
+                <canvas id="chartOnda"></canvas>
+            </div>
+        </div>
+
+        <div class="chart-card chart-card-wide">
+            <div class="chart-header">
+                <h3>Composição de Saídas</h3>
+                <span>Categorias + Folha</span>
+            </div>
+            <div class="chart-canvas-wrap valor-ocultavel">
+                <canvas id="chartPizza"></canvas>
             </div>
         </div>
     </section>
@@ -235,6 +275,51 @@
             color: var(--text-main);
         }
 
+        .charts-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 15px;
+            margin-bottom: 25px;
+        }
+
+        .chart-card {
+            background: var(--panel-bg);
+            border: 1px solid var(--borda);
+            padding: 18px;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.2);
+        }
+
+        .chart-card-wide {
+            grid-column: 1 / -1;
+        }
+
+        .chart-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            margin-bottom: 12px;
+        }
+
+        .chart-header h3 {
+            margin: 0;
+            font-size: 14px;
+            color: var(--text-main);
+        }
+
+        .chart-header span {
+            font-size: 11px;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        .chart-canvas-wrap {
+            position: relative;
+            height: 250px;
+            width: 100%;
+        }
+
         /* Oculta valores quando o modo privacidade está ativo */
         .dashboard-values-hidden .valor-ocultavel {
             filter: blur(8px);
@@ -245,6 +330,15 @@
 
         .valor-ocultavel {
             transition: filter 0.2s ease;
+        }
+
+        @media (max-width: 900px) {
+            .charts-grid {
+                grid-template-columns: 1fr;
+            }
+            .chart-card-wide {
+                grid-column: auto;
+            }
         }
 
         @media (max-width: 480px) {
@@ -280,20 +374,25 @@
         }
     </style>
 
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
     <script>
         function alternarCamposFiltro() {
             const tipo = document.getElementById('tipoFiltro').value;
+            const campoDia = document.getElementById('campoDia');
             const campoMes = document.getElementById('campoMes');
             const campoTrimestre = document.getElementById('campoTrimestre');
             const campoSemana = document.getElementById('campoSemana');
             const campoAno = document.getElementById('campoAno');
 
+            campoDia.style.display = 'none';
             campoMes.style.display = 'none';
             campoTrimestre.style.display = 'none';
             campoSemana.style.display = 'none';
             campoAno.style.display = 'none';
 
-            if (tipo === 'mes') {
+            if (tipo === 'dia') {
+                campoDia.style.display = 'block';
+            } else if (tipo === 'mes') {
                 campoMes.style.display = 'block';
                 campoAno.style.display = 'block';
             } else if (tipo === 'trimestre') {
@@ -340,9 +439,119 @@
             }
         }
 
+        function inicializarGraficosDashboard() {
+            if (typeof Chart === 'undefined') return;
+
+            const labels = {{ grafico_labels_json|default:"[]"|safe }};
+            const fatData = {{ serie_faturamento_json|default:"[]"|safe }};
+            const gasData = {{ serie_gastos_json|default:"[]"|safe }};
+            const folData = {{ serie_folha_json|default:"[]"|safe }};
+            const lucData = {{ serie_lucro_json|default:"[]"|safe }};
+            const pizzaLabels = {{ pizza_labels_json|default:"[]"|safe }};
+            const pizzaValores = {{ pizza_valores_json|default:"[]"|safe }};
+
+            const gridColor = 'rgba(148, 163, 184, 0.12)';
+            const tickColor = '#8f8f9d';
+            const isMobile = window.innerWidth < 640;
+
+            const baseOptions = {
+                responsive: true,
+                maintainAspectRatio: false,
+                interaction: { mode: 'index', intersect: false },
+                plugins: {
+                    legend: { labels: { color: '#f1f1f4', boxWidth: 12 } },
+                    tooltip: {
+                        callbacks: {
+                            label: (ctx) => `${ctx.dataset.label}: R$ ${Number(ctx.parsed.y ?? ctx.parsed).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
+                        }
+                    }
+                },
+                scales: {
+                    x: { ticks: { color: tickColor }, grid: { color: gridColor } },
+                    y: { ticks: { color: tickColor }, grid: { color: gridColor } }
+                }
+            };
+
+            const barrasEl = document.getElementById('chartBarras');
+            if (barrasEl) {
+                new Chart(barrasEl, {
+                    type: 'bar',
+                    data: {
+                        labels,
+                        datasets: [
+                            { label: 'Faturamento', data: fatData, backgroundColor: 'rgba(255, 193, 7, 0.78)', borderRadius: 6 },
+                            { label: 'Gastos', data: gasData, backgroundColor: 'rgba(247, 90, 104, 0.78)', borderRadius: 6 },
+                            { label: 'Folha', data: folData, backgroundColor: 'rgba(56, 189, 248, 0.78)', borderRadius: 6 }
+                        ]
+                    },
+                    options: baseOptions
+                });
+            }
+
+            const ondaEl = document.getElementById('chartOnda');
+            if (ondaEl) {
+                const ondaCtx = ondaEl.getContext('2d');
+                const gradOnda = ondaCtx.createLinearGradient(0, 0, 0, 250);
+                gradOnda.addColorStop(0, 'rgba(4, 211, 97, 0.35)');
+                gradOnda.addColorStop(1, 'rgba(4, 211, 97, 0.0)');
+
+                new Chart(ondaCtx, {
+                    type: 'line',
+                    data: {
+                        labels,
+                        datasets: [{
+                            label: 'Lucro Líquido',
+                            data: lucData,
+                            borderColor: '#04d361',
+                            backgroundColor: gradOnda,
+                            fill: true,
+                            tension: 0.42,
+                            pointRadius: 3
+                        }]
+                    },
+                    options: baseOptions
+                });
+            }
+
+            const pizzaEl = document.getElementById('chartPizza');
+            if (pizzaEl) {
+                const hasPizzaData = Array.isArray(pizzaValores) && pizzaValores.length > 0;
+                new Chart(pizzaEl, {
+                    type: 'doughnut',
+                    data: {
+                        labels: hasPizzaData ? pizzaLabels : ['Sem saídas no período'],
+                        datasets: [{
+                            data: hasPizzaData ? pizzaValores : [1],
+                            backgroundColor: hasPizzaData
+                                ? ['#f75a68', '#38bdf8', '#ffc107', '#a855f7', '#04d361', '#fb923c']
+                                : ['rgba(148, 163, 184, 0.2)'],
+                            borderColor: '#0a0f1c',
+                            borderWidth: 2
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        cutout: '62%',
+                        plugins: {
+                            legend: { position: isMobile ? 'bottom' : 'right', labels: { color: '#f1f1f4', boxWidth: 12 } },
+                            tooltip: {
+                                callbacks: {
+                                    label: (ctx) => hasPizzaData
+                                        ? `${ctx.label}: R$ ${Number(ctx.parsed).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
+                                        : 'Sem saídas no período'
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        }
+
         document.addEventListener('DOMContentLoaded', () => {
             alternarCamposFiltro();
             configurarPrivacidadeDashboard();
+            inicializarGraficosDashboard();
         });
     </script>
 {% endblock %}

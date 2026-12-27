@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, date, timedelta
 from django.http import JsonResponse
 from django.contrib.auth.views import LoginView
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
@@ -9,82 +10,193 @@ from django.utils import timezone
 from django.db.models import Sum, Q, OuterRef, Subquery
 from django.views.generic import ListView, CreateView, UpdateView, DeleteView
 from django.core.serializers.json import DjangoJSONEncoder
-from datetime import datetime
 from .models import Cliente, Veiculo, OrdemServico, Servico, Agendamento, Gasto, FolhaPagamento
 from .forms import ClienteForm, VeiculoForm, LoginForm, OrdemServicoForm, ServicoForm, AgendamentoForm, GastoForm, FolhaPagamentoForm
 
+TIPOS_FILTRO_VALIDOS = ('dia', 'mes', 'trimestre', 'semanal', 'ano', 'tudo')
+
+
+def _resolver_parametros_filtro(request):
+    hoje_local = timezone.localdate()
+    hoje_iso = timezone.localtime(timezone.now())
+
+    tipo_filtro = request.GET.get('tipo', 'mes').strip()
+    if tipo_filtro not in TIPOS_FILTRO_VALIDOS:
+        tipo_filtro = 'tudo'
+
+    dia_param = request.GET.get('dia', hoje_local.strftime('%Y-%m-%d')).strip()
+    mes_param = request.GET.get('mes', str(hoje_local.month).zfill(2)).strip()
+    trimestre_param = request.GET.get('trimestre', '1').strip()
+    semana_param = request.GET.get('semana', str(hoje_iso.isocalendar()[1])).strip()
+    ano_param = request.GET.get('ano', str(hoje_local.year)).strip()
+
+    try:
+        ano = int(ano_param)
+    except ValueError:
+        ano = hoje_local.year
+
+    try:
+        data_dia = date.fromisoformat(dia_param)
+    except ValueError:
+        data_dia = hoje_local
+        dia_param = data_dia.strftime('%Y-%m-%d')
+
+    try:
+        mes = int(mes_param)
+        if not 1 <= mes <= 12:
+            mes = hoje_local.month
+    except ValueError:
+        mes = hoje_local.month
+
+    try:
+        trimestre = int(trimestre_param)
+        if trimestre not in (1, 2, 3, 4):
+            trimestre = 1
+    except ValueError:
+        trimestre = 1
+
+    try:
+        semana = int(semana_param)
+        if not 1 <= semana <= 53:
+            semana = hoje_iso.isocalendar()[1]
+    except ValueError:
+        semana = hoje_iso.isocalendar()[1]
+
+    return {
+        'tipo_filtro': tipo_filtro,
+        'dia_param': dia_param,
+        'data_dia': data_dia,
+        'mes_param': str(mes).zfill(2),
+        'mes': mes,
+        'trimestre_param': str(trimestre),
+        'trimestre': trimestre,
+        'semana_param': str(semana),
+        'semana': semana,
+        'ano': ano,
+        'ano_param': str(ano),
+        'hoje_local': hoje_local,
+        'hoje_iso': hoje_iso,
+    }
+
+
+def _filtrar_por_periodo(qs, campo_data, params, is_datetime=False):
+    tipo = params['tipo_filtro']
+    ano = params['ano']
+
+    if tipo == 'dia':
+        dia = params['data_dia']
+        if is_datetime:
+            tz = timezone.get_current_timezone()
+            inicio = timezone.make_aware(datetime.combine(dia, datetime.min.time()), tz)
+            fim = inicio + timedelta(days=1)
+            return qs.filter(**{f'{campo_data}__gte': inicio, f'{campo_data}__lt': fim})
+        return qs.filter(**{campo_data: dia})
+
+    if tipo == 'mes':
+        return qs.filter(**{f'{campo_data}__year': ano, f'{campo_data}__month': params['mes']})
+
+    if tipo == 'trimestre':
+        meses_map = {1: [1, 2, 3], 2: [4, 5, 6], 3: [7, 8, 9], 4: [10, 11, 12]}
+        meses = meses_map.get(params['trimestre'], [1, 2, 3])
+        return qs.filter(**{f'{campo_data}__year': ano, f'{campo_data}__month__in': meses})
+
+    if tipo == 'semanal':
+        return qs.filter(**{f'{campo_data}__year': ano, f'{campo_data}__week': params['semana']})
+
+    if tipo == 'ano':
+        return qs.filter(**{f'{campo_data}__year': ano})
+
+    return qs
+
+
 def login_view(request):
     return render(request, 'core/login.html')
+
 
 class CustomLoginView(LoginView):
     template_name = 'core/login.html'
     authentication_form = LoginForm
     redirect_authenticated_user = True
 
+
 @login_required
 def dashboard(request):
-    hoje = datetime.today()
-    
-    tipo_filtro = request.GET.get('tipo', 'mes')
-    mes_param = request.GET.get('mes', str(hoje.month).zfill(2))
-    trimestre_param = request.GET.get('trimestre', '1')
-    semana_param = request.GET.get('semana', str(hoje.isocalendar()[1]))
-    ano_param = request.GET.get('ano', str(hoje.year))
-
-    try:
-        ano = int(ano_param)
-    except ValueError:
-        ano = hoje.year
+    params = _resolver_parametros_filtro(request)
+    tipo_filtro = params['tipo_filtro']
+    ano = params['ano']
 
     # 1. Querysets base para aplicação dos filtros avançados
-    ordens_query = OrdemServico.objects.all().order_by('-criado_em')
-    gastos_query = Gasto.objects.all()
-    folha_query = FolhaPagamento.objects.all()
-
-    if tipo_filtro == 'mes':
-        try:
-            mes = int(mes_param)
-        except ValueError:
-            mes = hoje.month
-        ordens_query = ordens_query.filter(criado_em__year=ano, criado_em__month=mes)
-        gastos_query = gastos_query.filter(data__year=ano, data__month=mes)
-        folha_query = folha_query.filter(data__year=ano, data__month=mes)
-        
-    elif tipo_filtro == 'trimestre':
-        try:
-            trimestre = int(trimestre_param)
-        except ValueError:
-            trimestre = 1
-        meses_map = {1: [1, 2, 3], 2: [4, 5, 6], 3: [7, 8, 9], 4: [10, 11, 12]}
-        meses = meses_map.get(trimestre, [1, 2, 3])
-        ordens_query = ordens_query.filter(criado_em__year=ano, criado_em__month__in=meses)
-        gastos_query = gastos_query.filter(data__year=ano, data__month__in=meses)
-        folha_query = folha_query.filter(data__year=ano, data__month__in=meses)
-        
-    elif tipo_filtro == 'semanal':
-        try:
-            semana = int(semana_param)
-        except ValueError:
-            semana = hoje.isocalendar()[1]
-        ordens_query = ordens_query.filter(criado_em__year=ano, criado_em__week=semana)
-        gastos_query = gastos_query.filter(data__year=ano, data__week=semana)
-        folha_query = folha_query.filter(data__year=ano, data__week=semana)
-        
-    elif tipo_filtro == 'ano':
-        ordens_query = ordens_query.filter(criado_em__year=ano)
-        gastos_query = gastos_query.filter(data__year=ano)
-        folha_query = folha_query.filter(data__year=ano)
-        
-    else:  # 'tudo'
-        tipo_filtro = 'tudo'
+    ordens_query = _filtrar_por_periodo(
+        OrdemServico.objects.all().order_by('-criado_em'), 'criado_em', params, is_datetime=True
+    )
+    gastos_query = _filtrar_por_periodo(Gasto.objects.all(), 'data', params, is_datetime=False)
+    folha_query = _filtrar_por_periodo(FolhaPagamento.objects.all(), 'data', params, is_datetime=False)
 
     # 2. Cálculos financeiros baseados no período filtrado ativo
     faturamento_periodo = ordens_query.filter(status='CONCLUIDO').aggregate(total=Sum('valor_total'))['total'] or 0
     gastos_periodo = gastos_query.aggregate(total=Sum('valor'))['total'] or 0
     folha_periodo = folha_query.aggregate(total=Sum('valor'))['total'] or 0
-    
+
     # Lucro Líquido = Faturamento - Gastos - Folha de Pagamento/Retiradas
     lucro_periodo = faturamento_periodo - gastos_periodo - folha_periodo
+
+    # 2.1 Séries para gráficos (Barras + Onda)
+    meses_labels = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez']
+    serie_faturamento = []
+    serie_gastos = []
+    serie_folha = []
+    serie_lucro = []
+
+    if tipo_filtro in ('dia', 'mes', 'trimestre', 'ano', 'tudo'):
+        grafico_labels = meses_labels
+        for m in range(1, 13):
+            base_os = OrdemServico.objects.filter(status='CONCLUIDO', criado_em__month=m)
+            base_gasto = Gasto.objects.filter(data__month=m)
+            base_folha = FolhaPagamento.objects.filter(data__month=m)
+
+            if tipo_filtro != 'tudo':
+                base_os = base_os.filter(criado_em__year=ano)
+                base_gasto = base_gasto.filter(data__year=ano)
+                base_folha = base_folha.filter(data__year=ano)
+
+            fat_m = float(base_os.aggregate(total=Sum('valor_total'))['total'] or 0)
+            gas_m = float(base_gasto.aggregate(total=Sum('valor'))['total'] or 0)
+            fol_m = float(base_folha.aggregate(total=Sum('valor'))['total'] or 0)
+
+            serie_faturamento.append(fat_m)
+            serie_gastos.append(gas_m)
+            serie_folha.append(fol_m)
+            serie_lucro.append(fat_m - gas_m - fol_m)
+    else:
+        # Semanal: mostra os dias da semana selecionada (Seg a Dom)
+        grafico_labels = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom']
+        os_semana = ordens_query.filter(status='CONCLUIDO')
+        for dia_iso in range(1, 8):
+            fat_d = sum(float(o.valor_total or 0) for o in os_semana if timezone.localtime(o.criado_em).isoweekday() == dia_iso)
+            gas_d = sum(float(g.valor or 0) for g in gastos_query if g.data.isoweekday() == dia_iso)
+            fol_d = sum(float(f.valor or 0) for f in folha_query if f.data.isoweekday() == dia_iso)
+
+            serie_faturamento.append(fat_d)
+            serie_gastos.append(gas_d)
+            serie_folha.append(fol_d)
+            serie_lucro.append(fat_d - gas_d - fol_d)
+
+    # 2.2 Composição de saídas (Rosca / Pizza)
+    gastos_por_cat = (
+        gastos_query.values('categoria')
+        .annotate(total=Sum('valor'))
+        .order_by('-total')
+    )
+    pizza_labels = []
+    pizza_valores = []
+    for item in gastos_por_cat:
+        if item['total']:
+            pizza_labels.append(item['categoria'] or 'Sem categoria')
+            pizza_valores.append(float(item['total']))
+
+    if float(folha_periodo or 0) > 0:
+        pizza_labels.append('Folha / Retiradas')
+        pizza_valores.append(float(folha_periodo))
 
     # 3. Ordens de Serviço filtradas para a tabela do Dashboard
     recentes_os = ordens_query[:10]
@@ -96,12 +208,21 @@ def dashboard(request):
         'lucro_periodo': lucro_periodo,
         'recentes_os': recentes_os,
         'tipo_filtro': tipo_filtro,
-        'mes_atual': str(mes_param).zfill(2),
-        'trimestre_atual': str(trimestre_param),
-        'semana_atual': str(semana_param),
-        'ano_atual': str(ano),
+        'dia_atual': params['dia_param'],
+        'mes_atual': params['mes_param'],
+        'trimestre_atual': params['trimestre_param'],
+        'semana_atual': params['semana_param'],
+        'ano_atual': params['ano_param'],
+        'grafico_labels_json': json.dumps(grafico_labels, cls=DjangoJSONEncoder),
+        'serie_faturamento_json': json.dumps(serie_faturamento, cls=DjangoJSONEncoder),
+        'serie_gastos_json': json.dumps(serie_gastos, cls=DjangoJSONEncoder),
+        'serie_folha_json': json.dumps(serie_folha, cls=DjangoJSONEncoder),
+        'serie_lucro_json': json.dumps(serie_lucro, cls=DjangoJSONEncoder),
+        'pizza_labels_json': json.dumps(pizza_labels, cls=DjangoJSONEncoder),
+        'pizza_valores_json': json.dumps(pizza_valores, cls=DjangoJSONEncoder),
     }
     return render(request, 'core/dashboard.html', context)
+
 
 @login_required
 def clientes_list(request):
@@ -109,8 +230,6 @@ def clientes_list(request):
     query = request.GET.get('q', '').strip()
     filtro_visita = request.GET.get('visita', 'todos').strip()
 
-    # Busca a data da última OS do cliente
-    # Se quiser contar apenas OS concluídas, adicione: .filter(status='CONCLUIDO')
     ultima_os_subquery = (
         OrdemServico.objects.filter(cliente=OuterRef('pk'))
         .order_by('-criado_em')
@@ -133,9 +252,9 @@ def clientes_list(request):
         dias_ultima_visita = None
         if cliente.ultima_os_data:
             data_ref = (
-                cliente.ultima_os_data.date()
-                if hasattr(cliente.ultima_os_data, 'date')
-                else cliente.ultima_os_data
+                timezone.localtime(cliente.ultima_os_data).date()
+                if hasattr(cliente.ultima_os_data, 'tzinfo') and cliente.ultima_os_data.tzinfo
+                else (cliente.ultima_os_data.date() if hasattr(cliente.ultima_os_data, 'date') else cliente.ultima_os_data)
             )
             dias_ultima_visita = max((hoje - data_ref).days, 0)
 
@@ -163,6 +282,7 @@ def clientes_list(request):
     }
     return render(request, 'core/clientes_list.html', context)
 
+
 @login_required
 def cliente_create(request):
     if request.method == 'POST':
@@ -173,6 +293,7 @@ def cliente_create(request):
     else:
         form = ClienteForm()
     return render(request, 'core/cliente_form.html', {'form': form})
+
 
 @login_required
 def cliente_update(request, pk):
@@ -186,17 +307,19 @@ def cliente_update(request, pk):
         form = ClienteForm(instance=cliente)
     return render(request, 'core/cliente_form.html', {'form': form, 'editando': True})
 
+
 @login_required
 def cliente_delete(request, pk):
     cliente = get_object_or_404(Cliente, pk=pk)
     cliente.delete()
     return redirect('clientes_list')
 
+
 @login_required
 def veiculos_list(request):
     query = request.GET.get('q', '').strip()
     veiculos = Veiculo.objects.all().select_related('cliente').order_by('-id')
-    
+
     if query:
         veiculos = veiculos.filter(
             Q(cliente__nome__icontains=query) |
@@ -205,8 +328,9 @@ def veiculos_list(request):
             Q(placa__icontains=query) |
             Q(ano__icontains=query)
         )
-        
+
     return render(request, 'core/veiculos_list.html', {'veiculos': veiculos})
+
 
 @login_required
 def veiculo_create(request):
@@ -218,6 +342,7 @@ def veiculo_create(request):
     else:
         form = VeiculoForm()
     return render(request, 'core/veiculo_form.html', {'form': form})
+
 
 @login_required
 def veiculo_update(request, pk):
@@ -231,6 +356,7 @@ def veiculo_update(request, pk):
         form = VeiculoForm(instance=veiculo)
     return render(request, 'core/veiculo_form.html', {'form': form, 'editando': True})
 
+
 @login_required
 def veiculo_delete(request, pk):
     veiculo = get_object_or_404(Veiculo, pk=pk)
@@ -239,27 +365,23 @@ def veiculo_delete(request, pk):
         return redirect('veiculos_list')
     return render(request, 'core/veiculo_confirm_delete.html', {'veiculo': veiculo})
 
+
 @login_required
 def load_veiculos(request):
     cliente_id = request.GET.get('cliente_id')
     veiculos = Veiculo.objects.filter(cliente_id=cliente_id).values('id', 'marca', 'modelo', 'placa')
     return JsonResponse(list(veiculos), safe=False)
 
+
 @login_required
 def ordens_servico_list(request):
     ordens = OrdemServico.objects.all().order_by('-criado_em')
 
-    # 1. Capturar parâmetros do request.GET
     query = request.GET.get('q', '').strip()
     status_filtro = request.GET.get('status', '').strip()
-    tipo_filtro = request.GET.get('tipo', 'mes')
-    
-    ano_atual = request.GET.get('ano', str(datetime.now().year))
-    mes_atual = request.GET.get('mes', datetime.now().strftime('%m'))
-    trimestre_atual = request.GET.get('trimestre', '1')
-    semana_atual = request.GET.get('semana', '1')
+    params = _resolver_parametros_filtro(request)
+    tipo_filtro = params['tipo_filtro']
 
-    # 2. Aplicar filtro de texto (Busca global)
     if query:
         if query.startswith('#'):
             id_str = query.replace('#', '')
@@ -276,38 +398,23 @@ def ordens_servico_list(request):
                 Q(id__icontains=query)
             )
 
-    # 3. Aplicar filtro por Status
     if status_filtro:
         ordens = ordens.filter(status=status_filtro)
 
-    # 4. Aplicar filtros Temporais
-    if tipo_filtro == 'mes' and ano_atual and mes_atual:
-        ordens = ordens.filter(criado_em__year=int(ano_atual), criado_em__month=int(mes_atual))
-    elif tipo_filtro == 'ano' and ano_atual:
-        ordens = ordens.filter(criado_em__year=int(ano_atual))
-    elif tipo_filtro == 'trimestre' and ano_atual:
-        ano = int(ano_atual)
-        trimestre = int(trimestre_atual)
-        meses_trimestre = {
-            1: [1, 2, 3],
-            2: [4, 5, 6],
-            3: [7, 8, 9],
-            4: [10, 11, 12]
-        }
-        ordens = ordens.filter(criado_em__year=ano, criado_em__month__in=meses_trimestre.get(trimestre, []))
-    elif tipo_filtro == 'semanal' and ano_atual and semana_atual:
-        ordens = ordens.filter(criado_em__year=int(ano_atual), criado_em__week=int(semana_atual))
+    ordens = _filtrar_por_periodo(ordens, 'criado_em', params, is_datetime=True)
 
     context = {
         'ordens': ordens,
         'tipo_filtro': tipo_filtro,
         'status_filtro': status_filtro,
-        'ano_atual': ano_atual,
-        'mes_atual': mes_atual,
-        'trimestre_atual': trimestre_atual,
-        'semana_atual': semana_atual,
+        'dia_atual': params['dia_param'],
+        'ano_atual': params['ano_param'],
+        'mes_atual': params['mes_param'],
+        'trimestre_atual': params['trimestre_param'],
+        'semana_atual': params['semana_param'],
     }
     return render(request, 'core/ordens_servico_list.html', context)
+
 
 @login_required
 def ordem_servico_create(request):
@@ -327,9 +434,11 @@ def ordem_servico_create(request):
         {'form': form, 'servicos_json': servicos_json},
     )
 
+
 class ServicoListView(LoginRequiredMixin, ListView):
     model = Servico
     template_name = 'core/servico_list.html'
+
 
 class ServicoCreateView(LoginRequiredMixin, CreateView):
     model = Servico
@@ -337,16 +446,19 @@ class ServicoCreateView(LoginRequiredMixin, CreateView):
     template_name = 'core/servico_form.html'
     success_url = reverse_lazy('servicos_list')
 
+
 class ServicoUpdateView(LoginRequiredMixin, UpdateView):
     model = Servico
     form_class = ServicoForm
     template_name = 'core/servico_form.html'
     success_url = reverse_lazy('servicos_list')
 
+
 class ServicoDeleteView(LoginRequiredMixin, DeleteView):
     model = Servico
     template_name = 'core/servico_confirm_delete.html'
     success_url = reverse_lazy('servicos_list')
+
 
 class OrdemServicoUpdateView(LoginRequiredMixin, UpdateView):
     model = OrdemServico
@@ -362,6 +474,7 @@ class OrdemServicoUpdateView(LoginRequiredMixin, UpdateView):
         )
         return context
 
+
 class OrdemServicoDeleteView(LoginRequiredMixin, UserPassesTestMixin, DeleteView):
     model = OrdemServico
     template_name = 'core/ordem_servico_confirm_delete.html'
@@ -370,11 +483,13 @@ class OrdemServicoDeleteView(LoginRequiredMixin, UserPassesTestMixin, DeleteView
     def test_func(self):
         return self.request.user.is_staff
 
+
 @login_required
 def agendamentos_list(request):
     agora = timezone.now()
     agendamentos = Agendamento.objects.filter(data_hora__gte=agora).order_by('data_hora')
     return render(request, 'core/agendamento_list.html', {'agendamentos': agendamentos})
+
 
 @login_required
 def agendamento_create(request):
@@ -386,6 +501,7 @@ def agendamento_create(request):
     else:
         form = AgendamentoForm()
     return render(request, 'core/agendamento_form.html', {'form': form})
+
 
 @login_required
 def agendamento_update(request, pk):
@@ -399,60 +515,23 @@ def agendamento_update(request, pk):
         form = AgendamentoForm(instance=agendamento)
     return render(request, 'core/agendamento_form.html', {'form': form, 'editando': True})
 
+
 @login_required
 def agendamento_delete(request, pk):
     agendamento = get_object_or_404(Agendamento, pk=pk)
     if request.method == 'POST':
         agendamento.delete()
         return redirect('agendamentos_list')
-    return render(request, 'core/agendamento_confirm_delete.html', {'agendamento': agendamento})
+    return render(request, 'core/agendamento_confirm_delete.html', {'agendamento': agendamentos})
+
 
 @login_required
 def gastos_list(request):
-    hoje = datetime.today()
-    
-    tipo_filtro = request.GET.get('tipo', 'mes')
-    mes_param = request.GET.get('mes', str(hoje.month).zfill(2))
-    trimestre_param = request.GET.get('trimestre', '1')
-    semana_param = request.GET.get('semana', str(hoje.isocalendar()[1]))
-    ano_param = request.GET.get('ano', str(hoje.year))
+    params = _resolver_parametros_filtro(request)
+    tipo_filtro = params['tipo_filtro']
+    ano = params['ano']
 
-    try:
-        ano = int(ano_param)
-    except ValueError:
-        ano = hoje.year
-
-    gastos = Gasto.objects.all().order_by('-data')
-
-    if tipo_filtro == 'mes':
-        try:
-            mes = int(mes_param)
-        except ValueError:
-            mes = hoje.month
-        gastos = gastos.filter(data__year=ano, data__month=mes)
-        
-    elif tipo_filtro == 'trimestre':
-        try:
-            trimestre = int(trimestre_param)
-        except ValueError:
-            trimestre = 1
-        
-        meses_map = {1: [1, 2, 3], 2: [4, 5, 6], 3: [7, 8, 9], 4: [10, 11, 12]}
-        meses = meses_map.get(trimestre, [1, 2, 3])
-        gastos = gastos.filter(data__year=ano, data__month__in=meses)
-        
-    elif tipo_filtro == 'semanal':
-        try:
-            semana = int(semana_param)
-        except ValueError:
-            semana = hoje.isocalendar()[1]
-        gastos = gastos.filter(data__year=ano, data__week=semana)
-        
-    elif tipo_filtro == 'ano':
-        gastos = gastos.filter(data__year=ano)
-        
-    else:  # 'tudo'
-        tipo_filtro = 'tudo'
+    gastos = _filtrar_por_periodo(Gasto.objects.all().order_by('-data'), 'data', params, is_datetime=False)
 
     total_filtrado = gastos.aggregate(total=Sum('valor'))['total'] or 0
     total_ano = Gasto.objects.filter(data__year=ano).aggregate(total=Sum('valor'))['total'] or 0
@@ -462,12 +541,14 @@ def gastos_list(request):
         'total_filtrado': total_filtrado,
         'total_ano': total_ano,
         'tipo_filtro': tipo_filtro,
-        'mes_atual': str(mes_param).zfill(2),
-        'trimestre_atual': str(trimestre_param),
-        'semana_atual': str(semana_param),
-        'ano_atual': str(ano),
+        'dia_atual': params['dia_param'],
+        'mes_atual': params['mes_param'],
+        'trimestre_atual': params['trimestre_param'],
+        'semana_atual': params['semana_param'],
+        'ano_atual': params['ano_param'],
     }
     return render(request, 'core/gastos_list.html', context)
+
 
 @login_required
 def gasto_create(request):
@@ -479,6 +560,7 @@ def gasto_create(request):
     else:
         form = GastoForm()
     return render(request, 'core/gasto_form.html', {'form': form})
+
 
 @login_required
 def gasto_update(request, pk):
@@ -492,6 +574,7 @@ def gasto_update(request, pk):
         form = GastoForm(instance=gasto)
     return render(request, 'core/gasto_form.html', {'form': form})
 
+
 @login_required
 def gasto_delete(request, pk):
     gasto = get_object_or_404(Gasto, pk=pk)
@@ -500,41 +583,19 @@ def gasto_delete(request, pk):
         return redirect('gastos_list')
     return render(request, 'core/gasto_confirm_delete.html', {'gasto': gasto})
 
+
 @login_required
 def folha_pagamento_list(request):
-    hoje = datetime.now()
-    tipo_filtro = request.GET.get('tipo', 'mes')
-    mes_atual = request.GET.get('mes', hoje.strftime('%m'))
-    trimestre_atual = request.GET.get('trimestre', '1')
-    semana_atual = request.GET.get('semana', str(hoje.isocalendar()[1]))
-    ano_atual = request.GET.get('ano', str(hoje.year))
+    params = _resolver_parametros_filtro(request)
+    tipo_filtro = params['tipo_filtro']
+    ano = params['ano']
 
-    pagamentos = FolhaPagamento.objects.all()
+    pagamentos = _filtrar_por_periodo(
+        FolhaPagamento.objects.all(), 'data', params, is_datetime=False
+    ).order_by('-data')
 
-    # Aplicação dos filtros
-    if tipo_filtro == 'mes' and ano_atual and mes_atual:
-        pagamentos = pagamentos.filter(data__year=ano_atual, data__month=mes_atual)
-    elif tipo_filtro == 'trimestre' and ano_atual and trimestre_atual:
-        trimestre = int(trimestre_atual)
-        if trimestre == 1:
-            meses = [1, 2, 3]
-        elif trimestre == 2:
-            meses = [4, 5, 6]
-        elif trimestre == 3:
-            meses = [7, 8, 9]
-        else:
-            meses = [10, 11, 12]
-        pagamentos = pagamentos.filter(data__year=ano_atual, data__month__in=meses)
-    elif tipo_filtro == 'semanal' and ano_atual and semana_atual:
-        pagamentos = pagamentos.filter(data__year=ano_atual, data__week=semana_atual)
-    elif tipo_filtro == 'ano' and ano_atual:
-        pagamentos = pagamentos.filter(data__year=ano_atual)
-
-    pagamentos = pagamentos.order_by('-data')
-
-    # Totais
     total_filtrado = pagamentos.aggregate(total=Sum('valor'))['total'] or 0
-    total_ano = FolhaPagamento.objects.filter(data__year=ano_atual).aggregate(total=Sum('valor'))['total'] or 0
+    total_ano = FolhaPagamento.objects.filter(data__year=ano).aggregate(total=Sum('valor'))['total'] or 0
 
     if request.method == 'POST':
         form = FolhaPagamentoForm(request.POST)
@@ -550,9 +611,10 @@ def folha_pagamento_list(request):
         'total_filtrado': total_filtrado,
         'total_ano': total_ano,
         'tipo_filtro': tipo_filtro,
-        'mes_atual': mes_atual,
-        'trimestre_atual': trimestre_atual,
-        'semana_atual': semana_atual,
-        'ano_atual': ano_atual,
+        'dia_atual': params['dia_param'],
+        'mes_atual': params['mes_param'],
+        'trimestre_atual': params['trimestre_param'],
+        'semana_atual': params['semana_param'],
+        'ano_atual': params['ano_param'],
     }
     return render(request, 'core/folha_pagamento_list.html', context)
